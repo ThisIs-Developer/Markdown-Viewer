@@ -912,3 +912,67 @@ test('keeps the searchable picker usable on a small phone', async ({ page }) => 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(page.locator('#github-import-select-all')).toHaveCSS('transition-duration', '0s');
 });
+
+async function submitMockLocation(page, suffix, refs) {
+  const requests = [];
+  const api = 'https://api.github.com/repos/acme/handbook';
+  const sha = TEST_COMMITS.handbook;
+  await page.route('https://api.github.com/**', async route => {
+    const path = route.request().url().slice(api.length);
+    requests.push(path);
+    if (!path) return route.fulfill({ json: { default_branch: 'main', private: false } });
+    if (path === `/git/trees/${sha}?recursive=1`) {
+      const tree = ['中文 目录/sub/A.md', '中文 目录/sub/B.md', 'outside.md']
+        .map(path => ({ type: 'blob', path }));
+      return route.fulfill({ json: { truncated: false, tree } });
+    }
+    const status = refs[path] || 500;
+    return route.fulfill({ status, json: status === 200 ? { sha } : {} });
+  });
+  await page.route('https://raw.githubusercontent.com/**', route => {
+    requests.push(route.request().url());
+    return route.fulfill({ contentType: 'text/plain', body: '# Synthetic guide' });
+  });
+  await openApp(page);
+  await openGitHubImporter(page);
+  await page.locator('#github-import-url').fill(`https://github.com/acme/handbook/${suffix}`);
+  await page.locator('#github-import-submit').click();
+  return requests;
+}
+
+test('resolves a folder below a slash branch after consecutive 422 and 404 responses', async ({ page }) => {
+  const folder = encodeURIComponent('中文 目录');
+  const refs = {
+    [`/commits/topic%2Fdocs%2F${folder}%2Fsub`]: 422,
+    [`/commits/topic%2Fdocs%2F${folder}`]: 404,
+    '/commits/topic%2Fdocs': 200
+  };
+  const requests = await submitMockLocation(page, `tree/topic/docs/${folder}/sub`, refs);
+  await expect(page.locator('#github-import-tree .github-tree-file-btn')).toHaveCount(2);
+  await expect(page.locator('#github-import-ref')).toHaveText('topic/docs');
+  expect(requests).toEqual(['', ...Object.keys(refs), `/git/trees/${TEST_COMMITS.handbook}?recursive=1`]);
+});
+
+test('imports a nested file from a tag after 422', async ({ page }) => {
+  const refs = { '/commits/v1.0%2Fwiki': 422, '/commits/v1.0': 200 };
+  const name = encodeURIComponent('入门 指南');
+  const requests = await submitMockLocation(page, `blob/v1.0/wiki/${name}.md`, refs);
+  await expect.poll(async () => (await storedDocuments(page)).map(doc => doc.title)).toContain('入门 指南');
+  expect(requests).toEqual(['', ...Object.keys(refs),
+    `https://raw.githubusercontent.com/acme/handbook/${TEST_COMMITS.handbook}/wiki/${name}.md`]);
+});
+
+for (const status of [403, 429, 500, 503]) {
+  test(`stops probing GitHub refs on ${status}`, async ({ page }) => {
+    const requests = await submitMockLocation(page, 'tree/main/wiki', { '/commits/main%2Fwiki': status });
+    await expect(page.locator('#github-import-error')).toContainText(status === 403 ? 'denied' : String(status));
+    expect(requests).toEqual(['', '/commits/main%2Fwiki']);
+  });
+}
+
+test('reports a missing ref after exhausting candidates', async ({ page }) => {
+  const refs = { '/commits/missing%2Fwiki': 422, '/commits/missing': 404 };
+  const requests = await submitMockLocation(page, 'tree/missing/wiki', refs);
+  await expect(page.locator('#github-import-error')).toContainText('No matching branch');
+  expect(requests).toEqual(['', ...Object.keys(refs)]);
+});
