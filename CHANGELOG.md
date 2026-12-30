@@ -5,6 +5,8 @@ Non-code commits (documentation, planning, README-only updates) are excluded.
 
 ## Unreleased
 
+- **GitHub import:** Fixed folder and nested file URLs failing when GitHub returns 422 for a longer candidate ref ([#302](https://github.com/ThisIs-Developer/Markdown-Viewer/issues/302)).
+
 ---
 
 ## v3.10.6

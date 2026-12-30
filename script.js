@@ -19065,7 +19065,7 @@ ${selector} .arrowheadPath {
           remainder = segments.slice(count);
           break;
         } catch (error) {
-          if (!(error instanceof GitHubRequestError) || error.status !== 404) throw error;
+          if (!(error instanceof GitHubRequestError) || ![404, 422].includes(error.status)) throw error;
         }
       }
       if (!commit) {
